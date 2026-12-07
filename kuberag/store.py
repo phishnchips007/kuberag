@@ -99,22 +99,24 @@ def replace_chunks(
     with connection.cursor() as cursor:
         if _require(variant) == "enhanced":
             cursor.execute(f"DELETE FROM {table} WHERE source_key = %s", (key,))
-            for index, (content, vector) in enumerate(zip(chunks, vectors, strict=True)):
-                cursor.execute(
-                    f"""
-                    INSERT INTO {table}
-                        (source_key, source_etag, chunk_index, content, embedding, metadata)
-                    VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb)
-                    """,
-                    (key, etag, index, content, vector, json.dumps({"bucket": bucket, "key": key})),
-                )
+            metadata = json.dumps({"bucket": bucket, "key": key})
+            cursor.executemany(
+                f"""
+                INSERT INTO {table}
+                    (source_key, source_etag, chunk_index, content, embedding, metadata)
+                VALUES (%s, %s, %s, %s, %s::vector, %s::jsonb)
+                """,
+                [
+                    (key, etag, index, content, vector, metadata)
+                    for index, (content, vector) in enumerate(zip(chunks, vectors, strict=True))
+                ],
+            )
         else:
             cursor.execute(f"DELETE FROM {table} WHERE filename = %s", (key,))
-            for content, vector in zip(chunks, vectors, strict=True):
-                cursor.execute(
-                    f"INSERT INTO {table} (filename, content, embedding) VALUES (%s, %s, %s::vector)",
-                    (key, content, vector),
-                )
+            cursor.executemany(
+                f"INSERT INTO {table} (filename, content, embedding) VALUES (%s, %s, %s::vector)",
+                [(key, content, vector) for content, vector in zip(chunks, vectors, strict=True)],
+            )
 
 
 def nearest_chunks(connection: Any, variant: Variant, query_vector: str, k: int) -> list[dict]:

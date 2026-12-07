@@ -13,11 +13,7 @@ from collections.abc import Iterable, Sequence
 
 
 def to_doc_ranking(doc_ids: Iterable[str]) -> list[str]:
-    seen: list[str] = []
-    for doc_id in doc_ids:
-        if doc_id not in seen:
-            seen.append(doc_id)
-    return seen
+    return list(dict.fromkeys(doc_ids))
 
 
 def recall_at_k(ranking: Sequence[str], relevant: set[str], k: int) -> float:

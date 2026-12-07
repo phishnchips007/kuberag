@@ -11,8 +11,9 @@ on different scales and none of them is a probability of being correct.
 
 from __future__ import annotations
 
+import dataclasses
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 RRF_K = 60  # the constant from the original RRF paper; dampens the effect of top ranks
@@ -32,7 +33,21 @@ class Hit:
     keyword_rank: int | None = None
     rrf_score: float | None = None
     rerank_score: float | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def hit_dict(hit: Hit) -> dict:
+    """The hit's identity and every score, for result files and the Inspector."""
+    return {
+        "chunk_id": hit.chunk_id,
+        "doc_id": hit.doc_id,
+        "section": hit.section,
+        "vector_similarity": hit.vector_similarity,
+        "vector_rank": hit.vector_rank,
+        "keyword_score": hit.keyword_score,
+        "keyword_rank": hit.keyword_rank,
+        "rrf_score": hit.rrf_score,
+        "rerank_score": hit.rerank_score,
+    }
 
 
 def _row_hit(row: tuple) -> Hit:
@@ -99,7 +114,7 @@ def rrf_fuse(*ranked_lists: list[Hit], k: int = RRF_K) -> list[Hit]:
     merged: dict[int, Hit] = {}
     for hits in ranked_lists:
         for rank, hit in enumerate(hits, start=1):
-            target = merged.setdefault(hit.chunk_id, Hit(**{**hit.__dict__, "extra": {}}))
+            target = merged.setdefault(hit.chunk_id, dataclasses.replace(hit))
             for name in ("vector_similarity", "vector_rank", "keyword_score", "keyword_rank"):
                 if getattr(hit, name) is not None:
                     setattr(target, name, getattr(hit, name))

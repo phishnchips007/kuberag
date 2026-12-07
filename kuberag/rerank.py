@@ -12,11 +12,10 @@ may only return numbers through a strict JSON schema.
 
 from __future__ import annotations
 
-import json
-import time
 from dataclasses import dataclass
 from typing import Any
 
+from kuberag.llm import json_response
 from kuberag.search import Hit
 
 RERANK_MODEL = "gpt-4.1-mini"
@@ -77,21 +76,17 @@ def apply_scores(candidates: list[Hit], scores: list[dict]) -> list[Hit]:
 
 def rerank(client: Any, question: str, hits: list[Hit], top: int = RERANK_TOP) -> RerankResult:
     candidates = hits[:top]
-    start = time.perf_counter()
-    response = client.responses.create(
+    result = json_response(
+        client,
         model=RERANK_MODEL,
         instructions=INSTRUCTIONS,
         input=build_input(question, candidates),
-        temperature=0,
-        text={
-            "format": {"type": "json_schema", "name": "relevance", "schema": SCHEMA, "strict": True}
-        },
+        name="relevance",
+        schema=SCHEMA,
     )
-    ms = (time.perf_counter() - start) * 1000
-    scores = json.loads(response.output_text)["scores"]
     return RerankResult(
-        hits=apply_scores(candidates, scores) + hits[top:],
-        ms=ms,
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
+        hits=apply_scores(candidates, result.output["scores"]) + hits[top:],
+        ms=result.ms,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
     )

@@ -8,11 +8,11 @@ is still a real measured network call.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import time
 from pathlib import Path
+
+from evals.cache import JsonlCache, cache_key
 
 EMBED_MODEL = "text-embedding-3-small"
 EMBED_DIMS = 1536
@@ -40,29 +40,18 @@ def client():
     return OpenAI()
 
 
-def _key(text: str) -> str:
-    return hashlib.sha256(f"{EMBED_MODEL}|{EMBED_DIMS}|{text}".encode()).hexdigest()
+def embedding_key(text: str) -> str:
+    return cache_key(EMBED_MODEL, str(EMBED_DIMS), text)
 
 
-class EmbeddingCache:
+class EmbeddingCache(JsonlCache):
     def __init__(self, path: Path = CACHE_FILE):
-        self.path = path
-        self.entries: dict[str, dict] = {}
-        if path.exists():
-            for line in path.read_text().splitlines():
-                entry = json.loads(line)
-                self.entries[entry["key"]] = entry
+        super().__init__(path)
         self.paid_tokens = 0  # tokens actually sent to OpenAI by this process
-
-    def _save(self, entry: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as handle:
-            handle.write(json.dumps(entry) + "\n")
-        self.entries[entry["key"]] = entry
 
     def embed_many(self, api, texts: list[str], batch: int = 64) -> list[dict]:
         """Embed texts in batches (used for the corpus). Latency is per batch, not reported."""
-        missing = list(dict.fromkeys(t for t in texts if _key(t) not in self.entries))
+        missing = list(dict.fromkeys(t for t in texts if embedding_key(t) not in self))
         for start in range(0, len(missing), batch):
             chunk = missing[start : start + batch]
             began = time.perf_counter()
@@ -71,26 +60,26 @@ class EmbeddingCache:
             self.paid_tokens += response.usage.total_tokens
             per_item_tokens = response.usage.total_tokens / len(chunk)
             for item in sorted(response.data, key=lambda d: d.index):
-                self._save(
+                self.put(
                     {
-                        "key": _key(chunk[item.index]),
+                        "key": embedding_key(chunk[item.index]),
                         "vector": item.embedding,
                         "tokens": per_item_tokens,
                         "ms": ms,
                         "batched": True,
                     }
                 )
-        return [self.entries[_key(t)] for t in texts]
+        return [self.entries[embedding_key(t)] for t in texts]
 
     def embed_one(self, api, text: str) -> dict:
         """Embed a single question with its own call, so its latency is realistic."""
-        key = _key(text)
-        if key not in self.entries:
+        key = embedding_key(text)
+        if key not in self:
             began = time.perf_counter()
             response = api.embeddings.create(model=EMBED_MODEL, input=[text], dimensions=EMBED_DIMS)
             ms = (time.perf_counter() - began) * 1000
             self.paid_tokens += response.usage.total_tokens
-            self._save(
+            self.put(
                 {
                     "key": key,
                     "vector": response.data[0].embedding,

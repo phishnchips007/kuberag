@@ -18,6 +18,10 @@ class FakeCursor:
     def execute(self, sql, params=()):
         self.conn.statements.append((" ".join(sql.split()), params))
 
+    def executemany(self, sql, rows):
+        for params in rows:
+            self.execute(sql, params)
+
     def fetchone(self):
         return self.conn.fetchone_result
 

@@ -12,7 +12,6 @@ unless the questions, corpus or prompt change.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 import time
@@ -20,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from evals import db, openai_io
+from evals.cache import JsonlCache, cache_key
 from evals.metrics import (
     mean,
     paired_bootstrap,
@@ -33,6 +33,7 @@ from kuberag import rerank as reranker
 from kuberag import search
 from kuberag.corpus import CHUNKINGS
 from kuberag.embeddings import to_pgvector
+from kuberag.search import hit_dict
 
 ROOT = Path(__file__).parent
 QUESTIONS = ROOT / "questions.jsonl"
@@ -41,47 +42,39 @@ RERANK_CACHE = ROOT / ".cache" / "rerank.jsonl"
 IN_SCOPE = {"direct", "paraphrase", "keyword", "confusable"}
 NO_ANSWER = {"out_of_scope", "adversarial"}
 KS = (1, 3, 5, 10)
+QTYPES = ("keyword", "paraphrase", "direct", "confusable", "ambiguous")
 
 
 def load_questions() -> list[dict]:
     return [json.loads(line) for line in QUESTIONS.read_text().splitlines() if line.strip()]
 
 
-class RerankCache:
+class RerankCache(JsonlCache):
     """Remembers judge scores per (prompt, model, question, candidate set)."""
 
     def __init__(self, path: Path = RERANK_CACHE):
-        self.path = path
-        self.entries = {}
-        if path.exists():
-            for line in path.read_text().splitlines():
-                entry = json.loads(line)
-                self.entries[entry["key"]] = entry
+        super().__init__(path)
 
     @staticmethod
     def key(question: str, hits: list[search.Hit]) -> str:
         ids = ",".join(str(h.chunk_id) for h in hits[: reranker.RERANK_TOP])
-        raw = f"{reranker.RERANK_MODEL}|{reranker.INSTRUCTIONS}|{question}|{ids}"
-        return hashlib.sha256(raw.encode()).hexdigest()
+        return cache_key(reranker.RERANK_MODEL, reranker.INSTRUCTIONS, question, ids)
 
     def get_or_run(self, api, question: str, hits: list[search.Hit]) -> dict:
         key = self.key(question, hits)
-        if key not in self.entries:
+        if key not in self:
             result = reranker.rerank(api, question, hits)
-            entry = {
-                "key": key,
-                "order": [h.chunk_id for h in result.hits[: reranker.RERANK_TOP]],
-                "scores": {
-                    str(h.chunk_id): h.rerank_score for h in result.hits[: reranker.RERANK_TOP]
-                },
-                "ms": result.ms,
-                "input_tokens": result.input_tokens,
-                "output_tokens": result.output_tokens,
-            }
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a") as handle:
-                handle.write(json.dumps(entry) + "\n")
-            self.entries[key] = entry
+            top = result.hits[: reranker.RERANK_TOP]
+            self.put(
+                {
+                    "key": key,
+                    "order": [h.chunk_id for h in top],
+                    "scores": {str(h.chunk_id): h.rerank_score for h in top},
+                    "ms": result.ms,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                }
+            )
         return self.entries[key]
 
 
@@ -100,20 +93,6 @@ def score(ranking: list[str], relevant: set[str]) -> dict:
     out.update({f"precision@{k}": precision_at_k(ranking, relevant, k) for k in (3, 5)})
     out["mrr@10"] = reciprocal_rank(ranking, relevant, 10)
     return out
-
-
-def hit_view(hit: search.Hit) -> dict:
-    return {
-        "chunk_id": hit.chunk_id,
-        "doc_id": hit.doc_id,
-        "section": hit.section,
-        "vector_similarity": hit.vector_similarity,
-        "vector_rank": hit.vector_rank,
-        "keyword_score": hit.keyword_score,
-        "keyword_rank": hit.keyword_rank,
-        "rrf_score": hit.rrf_score,
-        "rerank_score": hit.rerank_score,
-    }
 
 
 def evaluate(
@@ -159,7 +138,7 @@ def evaluate(
                 record["runs"][f"{chunking}/{method}"] = {
                     "docs": docs[:10],
                     "metrics": score(docs, relevant),
-                    "top": [hit_view(h) for h in hits[:5]],
+                    "top": [hit_dict(h) for h in hits[:5]],
                     "ms": ms[method],
                     "cost_usd": cost[method],
                 }
@@ -182,7 +161,7 @@ def aggregate(records: list[dict]) -> dict:
                 **({m: mean(x[m] for x in in_scope) for m in in_scope[0]} if in_scope else {}),
             }
             by_type = {}
-            for qtype in ("keyword", "paraphrase", "direct", "confusable", "ambiguous"):
+            for qtype in QTYPES:
                 subset = [r["runs"][config]["metrics"] for r in chosen if r["type"] == qtype]
                 if subset:
                     by_type[qtype] = {
@@ -211,9 +190,11 @@ COMPARISONS = [
 def compare(records: list[dict], split: str = "test", metric: str = "mrr@10") -> list[dict]:
     """Paired bootstrap of the per-question metric difference between two configs."""
     rows = [r for r in records if r["split"] == split and r["type"] in IN_SCOPE]
+    if not rows:
+        return []
     out = []
     for left, right in COMPARISONS:
-        if not rows or left not in rows[0]["runs"] or right not in rows[0]["runs"]:
+        if left not in rows[0]["runs"] or right not in rows[0]["runs"]:
             continue
         a = [r["runs"][left]["metrics"][metric] for r in rows]
         b = [r["runs"][right]["metrics"][metric] for r in rows]
@@ -235,6 +216,14 @@ def compare(records: list[dict], split: str = "test", metric: str = "mrr@10") ->
     return out
 
 
+def top1_similarity(records: list[dict], config: str, types: set[str]) -> list[float]:
+    return [
+        r["runs"][config]["top"][0]["vector_similarity"]
+        for r in records
+        if r["type"] in types and r["runs"][config]["top"]
+    ]
+
+
 def score_separation(records: list[dict]) -> dict:
     """Top-1 vector similarity for answerable vs unanswerable questions.
 
@@ -243,16 +232,8 @@ def score_separation(records: list[dict]) -> dict:
     """
     out = {}
     for config in sorted({c for r in records for c in r["runs"] if c.endswith("/vector")}):
-
-        def top1(rows, config=config):
-            return [
-                r["runs"][config]["top"][0]["vector_similarity"]
-                for r in rows
-                if r["runs"][config]["top"]
-            ]
-
-        answerable = top1([r for r in records if r["type"] in IN_SCOPE])
-        unanswerable = top1([r for r in records if r["type"] in NO_ANSWER])
+        answerable = top1_similarity(records, config, IN_SCOPE)
+        unanswerable = top1_similarity(records, config, NO_ANSWER)
         out[config] = {
             "answerable": {
                 "min": min(answerable),
@@ -262,6 +243,15 @@ def score_separation(records: list[dict]) -> dict:
             "unanswerable": {"median": percentile(unanswerable, 50), "max": max(unanswerable)},
         }
     return out
+
+
+def md_row(cells: list) -> str:
+    return "| " + " | ".join(str(c) for c in cells) + " |"
+
+
+def md_table(header: list[str], rows: list[list]) -> list[str]:
+    """Markdown table lines: header, separator, one line per row."""
+    return [md_row(header), "|---" * len(header) + "|", *(md_row(r) for r in rows)]
 
 
 def write_summary(
@@ -278,46 +268,57 @@ def write_summary(
         "",
         "## Test split (the reported numbers)",
         "",
-        "| Chunking / method | n | Recall@1 | Recall@3 | Recall@5 | Precision@3 | MRR@10 | p50 ms | p95 ms | $ per 1k queries |",
-        "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for config, entry in summary.items():
-        t = entry["test"]
-        lines.append(
-            f"| {config} | {t['n']} | {t['recall@1']:.3f} | {t['recall@3']:.3f} | {t['recall@5']:.3f} | "
-            f"{t['precision@3']:.3f} | {t['mrr@10']:.3f} | {entry['latency_ms']['p50']:.0f} | "
-            f"{entry['latency_ms']['p95']:.0f} | {entry['cost_usd_per_query'] * 1000:.4f} |"
-        )
+    metrics = ("recall@1", "recall@3", "recall@5", "precision@3", "mrr@10")
+    lines += md_table(
+        ["Chunking / method", "n", "Recall@1", "Recall@3", "Recall@5", "Precision@3", "MRR@10"]
+        + ["p50 ms", "p95 ms", "$ per 1k queries"],
+        [
+            [config, e["test"]["n"]]
+            + [f"{e['test'][m]:.3f}" for m in metrics]
+            + [
+                f"{e['latency_ms']['p50']:.0f}",
+                f"{e['latency_ms']['p95']:.0f}",
+                f"{e['cost_usd_per_query'] * 1000:.4f}",
+            ]
+            for config, e in summary.items()
+        ],
+    )
+
+    def by_type(stat):
+        return f"{stat['recall@5']:.2f} / {stat['mrr@10']:.2f} (n={stat['n']})" if stat else "-"
+
     lines += ["", "## By question type (test split, Recall@5 / MRR@10)", ""]
-    types = ("keyword", "paraphrase", "direct", "confusable", "ambiguous")
-    lines += ["| Chunking / method | " + " | ".join(types) + " |", "|---" * (len(types) + 1) + "|"]
-    for config, entry in summary.items():
-        cells = []
-        for qtype in types:
-            stat = entry["test"]["by_type"].get(qtype)
-            cells.append(
-                f"{stat['recall@5']:.2f} / {stat['mrr@10']:.2f} (n={stat['n']})" if stat else "-"
-            )
-        lines.append(f"| {config} | " + " | ".join(cells) + " |")
+    lines += md_table(
+        ["Chunking / method", *QTYPES],
+        [
+            [config] + [by_type(e["test"]["by_type"].get(t)) for t in QTYPES]
+            for config, e in summary.items()
+        ],
+    )
     lines += ["", "## Dev split (used for tuning)", ""]
-    lines += ["| Chunking / method | n | Recall@5 | MRR@10 |", "|---|---|---|---|"]
-    for config, entry in summary.items():
-        d = entry["dev"]
-        lines.append(f"| {config} | {d['n']} | {d['recall@5']:.3f} | {d['mrr@10']:.3f} |")
+    lines += md_table(
+        ["Chunking / method", "n", "Recall@5", "MRR@10"],
+        [
+            [c, e["dev"]["n"], f"{e['dev']['recall@5']:.3f}", f"{e['dev']['mrr@10']:.3f}"]
+            for c, e in summary.items()
+        ],
+    )
     lines += [
         "",
         "## Can a similarity cut-off detect unanswerable questions?",
         "",
         "Top-1 cosine similarity (all splits). Overlapping ranges mean a threshold alone cannot separate them.",
         "",
-        "| Chunking | answerable min | answerable p10 | answerable median | unanswerable median | unanswerable max |",
-        "|---|---|---|---|---|---|",
     ]
-    for config, s in separation.items():
-        a, u = s["answerable"], s["unanswerable"]
-        lines.append(
-            f"| {config.split('/')[0]} | {a['min']:.3f} | {a['p10']:.3f} | {a['median']:.3f} | {u['median']:.3f} | {u['max']:.3f} |"
-        )
+    lines += md_table(
+        ["Chunking", "answerable min", "answerable p10", "answerable median", "unanswerable median", "unanswerable max"],
+        [
+            [config.split("/")[0]]
+            + [f"{v:.3f}" for v in (s["answerable"]["min"], s["answerable"]["p10"], s["answerable"]["median"], s["unanswerable"]["median"], s["unanswerable"]["max"])]
+            for config, s in separation.items()
+        ],
+    )  # fmt: skip
     lines += [
         "",
         "## Is the difference real? (test split, MRR@10, paired bootstrap)",
@@ -325,14 +326,22 @@ def write_summary(
         "Mean per-question difference with a 95% confidence interval from 10,000 resamples of the questions. "
         "If the interval contains 0, the gap could be luck of which questions were asked.",
         "",
-        "| Comparison | n | Mean difference | 95% CI | Questions better / worse | Verdict |",
-        "|---|---|---|---|---|---|",
-        *[
-            f"| {c['left']} vs {c['right']} | {c['n']} | {c['mean_diff']:+.3f} | "
-            f"[{c['ci95'][0]:+.3f}, {c['ci95'][1]:+.3f}] | {c['left_better_on']} / {c['right_better_on']} | "
-            f"{'real difference' if c['significant'] else 'not distinguishable'} |"
+    ]
+    lines += md_table(
+        ["Comparison", "n", "Mean difference", "95% CI", "Questions better / worse", "Verdict"],
+        [
+            [
+                f"{c['left']} vs {c['right']}",
+                c["n"],
+                f"{c['mean_diff']:+.3f}",
+                f"[{c['ci95'][0]:+.3f}, {c['ci95'][1]:+.3f}]",
+                f"{c['left_better_on']} / {c['right_better_on']}",
+                "real difference" if c["significant"] else "not distinguishable",
+            ]
             for c in comparisons
         ],
+    )
+    lines += [
         "",
         "## How to read this",
         "",

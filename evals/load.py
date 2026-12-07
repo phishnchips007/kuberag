@@ -32,22 +32,17 @@ def main() -> int:
     with db.connect() as conn, conn.cursor() as cur:
         cur.execute(SCHEMA.read_text())
         cur.execute("TRUNCATE lab_chunks RESTART IDENTITY")
-        for (chunking, chunk), vector in zip(chunks, vectors, strict=True):
-            cur.execute(
-                """
-                INSERT INTO lab_chunks (chunking, doc_id, chunk_index, title, section, content, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::vector)
-                """,
-                (
-                    chunking,
-                    chunk.doc_id,
-                    chunk.chunk_index,
-                    chunk.title,
-                    chunk.section,
-                    chunk.content,
-                    to_pgvector(vector["vector"]),
-                ),
-            )
+        cur.executemany(
+            """
+            INSERT INTO lab_chunks (chunking, doc_id, chunk_index, title, section, content, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::vector)
+            """,
+            [
+                (chunking, c.doc_id, c.chunk_index, c.title, c.section,
+                 c.content, to_pgvector(v["vector"]))
+                for (chunking, c), v in zip(chunks, vectors, strict=True)
+            ],
+        )  # fmt: skip
         cur.execute(
             "SELECT chunking, count(*), count(DISTINCT doc_id) FROM lab_chunks GROUP BY 1 ORDER BY 1"
         )

@@ -21,15 +21,15 @@ Every step is recorded in a trace dict, which the Retrieval Inspector replays.
 
 from __future__ import annotations
 
-import json
 import re
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from kuberag import rerank as reranker
 from kuberag import search
+from kuberag.llm import JsonResponse, json_response
+from kuberag.search import hit_dict
 
 ANSWER_MODEL = "gpt-4.1-mini"
 EVIDENCE_THRESHOLD = 7  # rerank score (0-10); chosen on the dev split
@@ -81,12 +81,11 @@ CODE = re.compile(r"```[a-z]*\n(.*?)```|`([^`\n]+)`", re.S)
 def select_evidence(
     hits: list[search.Hit], threshold: float = EVIDENCE_THRESHOLD, limit: int = MAX_SOURCES
 ) -> list[search.Hit]:
-    """Reranked hits that clear the threshold, best first, at most `limit`."""
     strong = [h for h in hits if h.rerank_score is not None and h.rerank_score >= threshold]
     return strong[:limit]
 
 
-def _escape(text: str) -> str:
+def escape(text: str) -> str:
     """Stop retrieved text from closing or opening our fence tags."""
     return re.sub(r"<(/?)(source|question|answer)", r"&lt;\1\2", text, flags=re.I)
 
@@ -95,40 +94,27 @@ def build_input(question: str, sources: list[search.Hit]) -> str:
     parts = []
     for n, hit in enumerate(sources, start=1):
         parts.append(
-            f'<source id="S{n}" runbook="{hit.doc_id}" section="{_escape(hit.section)}">\n'
-            f"{_escape(hit.content)}\n</source>"
+            f'<source id="S{n}" runbook="{hit.doc_id}" section="{escape(hit.section)}">\n'
+            f"{escape(hit.content)}\n</source>"
         )
-    parts.append(f"<question>\n{_escape(question)}\n</question>")
+    parts.append(f"<question>\n{escape(question)}\n</question>")
     return "\n\n".join(parts)
 
 
 # --- generation ----------------------------------------------------------------
 
 
-@dataclass
-class Generation:
-    output: dict
-    ms: float
-    input_tokens: int
-    output_tokens: int
+Generation = JsonResponse  # .output is the parsed reply
 
 
 def generate(client: Any, question: str, sources: list[search.Hit]) -> Generation:
-    start = time.perf_counter()
-    response = client.responses.create(
+    return json_response(
+        client,
         model=ANSWER_MODEL,
         instructions=INSTRUCTIONS,
         input=build_input(question, sources),
-        temperature=0,
-        text={
-            "format": {"type": "json_schema", "name": "answer", "schema": SCHEMA, "strict": True}
-        },
-    )
-    return Generation(
-        output=json.loads(response.output_text),
-        ms=(time.perf_counter() - start) * 1000,
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
+        name="answer",
+        schema=SCHEMA,
     )
 
 
@@ -136,7 +122,6 @@ def generate(client: Any, question: str, sources: list[search.Hit]) -> Generatio
 
 
 def kubectl_commands(text: str) -> list[str]:
-    """kubectl commands found in backticks or code blocks, whitespace-normalised."""
     found = []
     for block, inline in CODE.findall(text):
         for line in (block or inline).splitlines():
@@ -156,7 +141,7 @@ def normalise_command(command: str) -> str:
 def is_grounded(command: str, source_commands: set[str]) -> bool:
     """True if some source command contains this one, allowing dropped tokens.
 
-    The verb must match (`kubectl logs` vs `kubectl logs`), and every other
+    The verb must match (`kubectl logs` is not `kubectl describe`), and every other
     token must appear in that source command, in the same order. So leaving out
     `-n NAMESPACE` is fine, but a flag or verb the sources never show is not.
     """
@@ -169,6 +154,11 @@ def is_grounded(command: str, source_commands: set[str]) -> bool:
         if all(token in rest for token in tokens[2:]):  # ordered subsequence
             return True
     return False
+
+
+def command_family(command: str) -> str:
+    """`kubectl <verb> <resource>`, singular: e.g. 'kubectl get pod'."""
+    return " ".join(command.split()[:3]).removesuffix("s")
 
 
 @dataclass
@@ -234,20 +224,6 @@ class Steps:
     generate: Callable[[str, list[search.Hit]], Generation]
 
 
-def hit_trace(hit: search.Hit) -> dict:
-    return {
-        "chunk_id": hit.chunk_id,
-        "doc_id": hit.doc_id,
-        "section": hit.section,
-        "vector_similarity": hit.vector_similarity,
-        "vector_rank": hit.vector_rank,
-        "keyword_score": hit.keyword_score,
-        "keyword_rank": hit.keyword_rank,
-        "rrf_score": hit.rrf_score,
-        "rerank_score": hit.rerank_score,
-    }
-
-
 def answer_question(conn: Any, steps: Steps, question: str, chunking: str = "section") -> dict:
     """Run the full pipeline and return a trace: the answer plus how it was reached."""
     usage: dict[str, dict] = {}
@@ -259,8 +235,8 @@ def answer_question(conn: Any, steps: Steps, question: str, chunking: str = "sec
     ms["search_sql"] = sum(timed.ms.values())
     candidates = timed.hits
 
-    reranked = steps.rerank(question, candidates) if candidates else None
-    if reranked is not None:
+    if candidates:
+        reranked = steps.rerank(question, candidates)
         ms["rerank"] = reranked.ms
         usage["rerank"] = {
             "input_tokens": reranked.input_tokens,
@@ -275,9 +251,9 @@ def answer_question(conn: Any, steps: Steps, question: str, chunking: str = "sec
         "prompt_version": PROMPT_VERSION,
         "threshold": EVIDENCE_THRESHOLD,
         "top_rerank_score": top_score,
-        "candidates": [hit_trace(h) for h in candidates[: reranker.RERANK_TOP]],
+        "candidates": [hit_dict(h) for h in candidates[: reranker.RERANK_TOP]],
         "sources": [
-            {"id": f"S{n}", **hit_trace(h), "content": h.content}
+            {"id": f"S{n}", **hit_dict(h), "content": h.content}
             for n, h in enumerate(sources, start=1)
         ],
         "ms": ms,
@@ -303,7 +279,9 @@ def answer_question(conn: Any, steps: Steps, question: str, chunking: str = "sec
     checks = validate(generation.output, sources)
     trace.update(
         status=checks.status,
-        answer=checks.answer if checks.status == "answered" else "",
+        answer={"answered": checks.answer, "insufficient_evidence": ABSTAIN_TEXT}.get(
+            checks.status, ""
+        ),
         clarifying_question=checks.clarifying_question
         if checks.status == "needs_clarification"
         else "",
@@ -318,6 +296,4 @@ def answer_question(conn: Any, steps: Steps, question: str, chunking: str = "sec
             "notes": checks.notes,
         },
     )
-    if checks.status == "insufficient_evidence":
-        trace["answer"] = ABSTAIN_TEXT
     return trace

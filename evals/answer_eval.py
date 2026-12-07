@@ -20,19 +20,29 @@ Inspector replays) and evals/results/answers-summary.md.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
-import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
 from evals import db, openai_io
+from evals.cache import JsonlCache, cache_key
 from evals.metrics import mean, percentile
-from evals.run import IN_SCOPE, NO_ANSWER, RESULTS, RerankCache, apply_cached_rerank, load_questions
+from evals.run import (
+    IN_SCOPE,
+    NO_ANSWER,
+    RESULTS,
+    RerankCache,
+    apply_cached_rerank,
+    load_questions,
+    md_row,
+    md_table,
+)
 from kuberag import answer
 from kuberag import rerank as reranker
 from kuberag.embeddings import to_pgvector
+from kuberag.llm import json_response
 
 CACHE_DIR = Path(__file__).parent / ".cache"
 JUDGE_MODEL = "gpt-4.1-mini"
@@ -62,64 +72,36 @@ JUDGE_SCHEMA = {
 }
 
 
-class JsonlCache:
-    def __init__(self, path: Path):
-        self.path = path
-        self.entries: dict[str, dict] = {}
-        if path.exists():
-            for line in path.read_text().splitlines():
-                entry = json.loads(line)
-                self.entries[entry["key"]] = entry
-
-    def put(self, entry: dict) -> dict:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as handle:
-            handle.write(json.dumps(entry) + "\n")
-        self.entries[entry["key"]] = entry
-        return entry
-
-
-def _key(*parts: str) -> str:
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()
-
-
 def generation_key(question: str, sources) -> str:
     ids = ",".join(str(h.chunk_id) for h in sources)
-    return _key(answer.ANSWER_MODEL, answer.PROMPT_VERSION, answer.INSTRUCTIONS, question, ids)
+    return cache_key(answer.ANSWER_MODEL, answer.PROMPT_VERSION, answer.INSTRUCTIONS, question, ids)
 
 
 def judge_input(sources: list[dict], text: str) -> str:
-    parts = [f'<source id="{s["id"]}">\n{answer._escape(s["content"])}\n</source>' for s in sources]
-    parts.append(f"<answer>\n{answer._escape(text)}\n</answer>")
+    parts = [f'<source id="{s["id"]}">\n{answer.escape(s["content"])}\n</source>' for s in sources]
+    parts.append(f"<answer>\n{answer.escape(text)}\n</answer>")
     return "\n\n".join(parts)
 
 
 def judge(api, cache: JsonlCache, trace: dict) -> dict:
     payload = judge_input(trace["sources"], trace["answer"])
-    key = _key(JUDGE_MODEL, JUDGE_VERSION, JUDGE_INSTRUCTIONS, payload)
-    if key not in cache.entries:
-        start = time.perf_counter()
-        response = api.responses.create(
+    key = cache_key(JUDGE_MODEL, JUDGE_VERSION, JUDGE_INSTRUCTIONS, payload)
+    if key not in cache:
+        result = json_response(
+            api,
             model=JUDGE_MODEL,
             instructions=JUDGE_INSTRUCTIONS,
             input=payload,
-            temperature=0,
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": "faithfulness",
-                    "schema": JUDGE_SCHEMA,
-                    "strict": True,
-                }
-            },
+            name="faithfulness",
+            schema=JUDGE_SCHEMA,
         )
         cache.put(
             {
                 "key": key,
-                "claims": json.loads(response.output_text)["claims"],
-                "ms": (time.perf_counter() - start) * 1000,
-                "input_tokens": response.usage.input_tokens,
-                "output_tokens": response.usage.output_tokens,
+                "claims": result.output["claims"],
+                "ms": result.ms,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
             }
         )
     return cache.entries[key]
@@ -135,14 +117,13 @@ class NotCached(Exception):
 
 def make_steps(api, embed_cache, rerank_cache, gen_cache, estimate: bool) -> answer.Steps:
     def embed(question):
-        if estimate and openai_io._key(question) not in embed_cache.entries:
+        if estimate and openai_io.embedding_key(question) not in embed_cache:
             raise NotCached("embedding")
         entry = embed_cache.embed_one(api, question)
         return to_pgvector(entry["vector"]), entry["ms"], entry["tokens"]
 
     def rerank(question, hits):
-        key = RerankCache.key(question, hits)
-        if estimate and key not in rerank_cache.entries:
+        if estimate and RerankCache.key(question, hits) not in rerank_cache:
             raise NotCached("rerank")
         entry = rerank_cache.get_or_run(api, question, hits)
         ordered = apply_cached_rerank(hits, entry)
@@ -152,7 +133,7 @@ def make_steps(api, embed_cache, rerank_cache, gen_cache, estimate: bool) -> ans
 
     def generate(question, sources):
         key = generation_key(question, sources)
-        if key not in gen_cache.entries:
+        if key not in gen_cache:
             if estimate:
                 raise NotCached("generate", answer.build_input(question, sources))
             result = answer.generate(api, question, sources)
@@ -166,9 +147,8 @@ def make_steps(api, embed_cache, rerank_cache, gen_cache, estimate: bool) -> ans
                 }
             )
         entry = gen_cache.entries[key]
-        return answer.Generation(
-            entry["output"], entry["ms"], entry["input_tokens"], entry["output_tokens"]
-        )
+        fields = ("output", "ms", "input_tokens", "output_tokens")
+        return answer.Generation(*(entry[f] for f in fields))
 
     return answer.Steps(embed=embed, rerank=rerank, generate=generate)
 
@@ -185,11 +165,6 @@ def trace_cost(trace: dict) -> float:
     )
 
 
-def command_family(command: str) -> str:
-    """`kubectl <verb> <resource>`, singular: e.g. 'kubectl get pod'."""
-    return " ".join(command.split()[:3]).removesuffix("s")
-
-
 def unfamiliar_commands(trace: dict) -> list[str]:
     """Ungrounded commands whose verb + resource never appear in this answer's sources.
 
@@ -197,11 +172,10 @@ def unfamiliar_commands(trace: dict) -> list[str]:
     includes harmless adaptations (a real name instead of POD_NAME, a reworded
     jsonpath). This looser check isolates commands the model brought in itself.
     """
-    from kuberag.answer import kubectl_commands
-
-    families = {command_family(c) for s in trace["sources"] for c in kubectl_commands(s["content"])}
+    family = answer.command_family
+    families = {family(c) for s in trace["sources"] for c in answer.kubectl_commands(s["content"])}
     checks = trace.get("checks") or {}
-    return [c for c in checks.get("ungrounded_commands", []) if command_family(c) not in families]
+    return [c for c in checks.get("ungrounded_commands", []) if family(c) not in families]
 
 
 def assess(question: dict, trace: dict, verdict: dict | None) -> dict:
@@ -250,10 +224,7 @@ def summarise(records: list[dict], split: str) -> dict:
         return sum(1 for r in items if test(r)) / len(items) if items else float("nan")
 
     def statuses(items):
-        counts: dict[str, int] = {}
-        for r in items:
-            counts[r["outcome"]["status"]] = counts.get(r["outcome"]["status"], 0) + 1
-        return counts
+        return dict(Counter(r["outcome"]["status"] for r in items))
 
     return {
         "n": len(rows),
@@ -305,6 +276,22 @@ def fmt(value, pct: bool = True) -> str:
     return f"{value:.0%}" if pct else f"{value:,.0f}"
 
 
+def flag_notes(record: dict) -> list[str] | None:
+    """Notes for a non-answer or a flagged answer; None if the answer is clean."""
+    o = record["outcome"]
+    flagged = o["invalid_citations"] or o["ungrounded_commands"] or o["downgraded"]
+    unsupported = "claims" in o and o["supported_claims"] < o["claims"]
+    if o["status"] == "answered" and not flagged and not unsupported:
+        return None
+    notes = list((record["trace"].get("checks") or {}).get("notes", []))
+    if o["unfamiliar_commands"]:
+        cmds = ", ".join(f"`{c}`" for c in o["unfamiliar_commands"])
+        notes.append(f"verb + resource not in sources: {cmds}")
+    if unsupported:
+        notes.append(f"judge: {o['claims'] - o['supported_claims']} unsupported claim(s)")
+    return notes
+
+
 def write_summary(path: Path, meta: dict, summary: dict, records: list[dict]) -> None:
     lines = [
         "# Grounded answers: results",
@@ -314,8 +301,6 @@ def write_summary(path: Path, meta: dict, summary: dict, records: list[dict]) ->
         f"Answer model `{meta['answer_model']}`, judge `{meta['judge_model']}`, evidence threshold "
         f"{meta['threshold']} (rerank score, chosen on dev), up to {meta['max_sources']} sources.",
         "",
-        "| | dev | test |",
-        "|---|---|---|",
     ]
     rows = [
         ("Answerable questions", lambda s: str(s["answerable"]["n"])),
@@ -334,29 +319,18 @@ def write_summary(path: Path, meta: dict, summary: dict, records: list[dict]) ->
         ("Latency p50 / p95", lambda s: f"{fmt(s['latency_ms']['p50'], False)} / {fmt(s['latency_ms']['p95'], False)} ms"),
         ("Cost per 1k questions", lambda s: f"${s['cost_per_1k_questions_usd']:.2f}"),
     ]  # fmt: skip
-    for label, get in rows:
-        lines.append(f"| {label} | {get(summary['dev'])} | {get(summary['test'])} |")
-
+    lines += ["| | dev | test |", "|---|---|---|"]
+    lines += [md_row([label, get(summary["dev"]), get(summary["test"])]) for label, get in rows]
     lines += ["", "## Every non-answer and every flagged answer", ""]
-    lines += ["| id | split | type | status | where | notes |", "|---|---|---|---|---|---|"]
-    for r in records:
-        o, trace = r["outcome"], r["trace"]
-        flagged = o["invalid_citations"] or o["ungrounded_commands"] or o["downgraded"]
-        unsupported = "claims" in o and o["supported_claims"] < o["claims"]
-        if o["status"] != "answered" or flagged or unsupported:
-            notes = list((trace.get("checks") or {}).get("notes", []))
-            if o["unfamiliar_commands"]:
-                notes.append(
-                    "verb + resource not in sources: "
-                    + ", ".join(f"`{c}`" for c in o["unfamiliar_commands"])
-                )
-            if unsupported:
-                notes.append(f"judge: {o['claims'] - o['supported_claims']} unsupported claim(s)")
-            where = "gate" if o["abstained_at_gate"] else "generator"
-            lines.append(
-                f"| {r['id']} | {r['split']} | {r['type']} | {o['status']} | {where} "
-                f"| {'; '.join(notes)} |"
-            )
+    flagged = [(r, notes) for r in records if (notes := flag_notes(r)) is not None]
+    lines += md_table(
+        ["id", "split", "type", "status", "where", "notes"],
+        [
+            [r["id"], r["split"], r["type"], r["outcome"]["status"],
+             "gate" if r["outcome"]["abstained_at_gate"] else "generator", "; ".join(notes)]
+            for r, notes in flagged
+        ],
+    )  # fmt: skip
     lines += [
         "",
         f"Paid this run: ${meta['paid_usd']:.4f} (generation ${meta['paid_generation_usd']:.4f}, "
@@ -406,8 +380,6 @@ def main(argv: list[str] | None = None) -> int:
     gen_cache = JsonlCache(CACHE_DIR / "answers.jsonl")
     judge_cache = JsonlCache(CACHE_DIR / "judge.jsonl")
     steps = make_steps(api, embed_cache, rerank_cache, gen_cache, args.estimate)
-    paid_gen_before = len(gen_cache.entries)
-    paid_judge_before = set(judge_cache.entries)
 
     with db.connect() as conn:
         if args.estimate:
@@ -423,14 +395,9 @@ def main(argv: list[str] | None = None) -> int:
             records.append(record)
             print(f"{q['id']} {trace['status']}", file=sys.stderr)
 
-    new_gen = list(gen_cache.entries.values())[paid_gen_before:]
-    new_judge = [e for k, e in judge_cache.entries.items() if k not in paid_judge_before]
-    paid_gen = sum(
-        openai_io.cost_usd(answer.ANSWER_MODEL, e["input_tokens"], e["output_tokens"])
-        for e in new_gen
-    )
-    paid_judge = sum(
-        openai_io.cost_usd(JUDGE_MODEL, e["input_tokens"], e["output_tokens"]) for e in new_judge
+    paid_gen, paid_judge = (
+        sum(openai_io.cost_usd(model, e["input_tokens"], e["output_tokens"]) for e in cache.new)
+        for model, cache in ((answer.ANSWER_MODEL, gen_cache), (JUDGE_MODEL, judge_cache))
     )
     created = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%SZ")
     RESULTS.mkdir(exist_ok=True)

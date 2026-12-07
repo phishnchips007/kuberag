@@ -1,14 +1,14 @@
 """Checks on the runbook corpus and the evaluation question set (no network)."""
 
-import json
 import re
 from pathlib import Path
 
 import pytest
 
+from evals.run import load_questions
+
 ROOT = Path(__file__).parent.parent
 RUNBOOKS = sorted((ROOT / "data" / "runbooks").glob("*.md"))
-QUESTIONS_FILE = ROOT / "evals" / "questions.jsonl"
 
 CATEGORIES = {"workloads", "scheduling", "networking", "storage", "nodes", "security", "cluster"}
 SECTIONS = [
@@ -47,10 +47,6 @@ def front_matter(text: str) -> dict[str, object]:
             fields[key.strip()] = value.strip()
     fields["sources"] = sources
     return fields
-
-
-def load_questions() -> list[dict]:
-    return [json.loads(line) for line in QUESTIONS_FILE.read_text().splitlines() if line.strip()]
 
 
 def test_corpus_size():
