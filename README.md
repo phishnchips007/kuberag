@@ -15,7 +15,7 @@
 
 ![Two charts: top cosine similarity overlaps between answerable and unanswerable questions, while top rerank scores separate them around the threshold of 7](docs/images/inspector-similarity.png)
 
-> **Status: phases 1–5 done; phase 6 (publish and harden) in progress.** The October 2026 AWS ingestion pipeline below is live and unchanged.
+> **Status: all six phases done (December 2026).** The Inspector is live on GitHub Pages; the AWS ingestion pipeline below is live, with 30-day log retention and a failure queue added.
 
 ## Retrieval results (test split, 57 answerable questions)
 
@@ -101,6 +101,8 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 
 - Verified: the S3 bucket, trigger, Lambda, IAM role and both secrets exist as described above. The deployed code matches the October build exactly. Neon holds 3 rows of 1536-dimension vectors. No credentials were found in code, the deployment package or the CloudWatch logs.
 - Not re-verified: a live question → answer run. It costs an OpenAI call and is waiting for approval.
+- December 2026: the original OpenAI key had expired. The secret `kuberag/openai-api-key` now holds a working key, checked with a free model lookup. An end-to-end ingestion run has not been re-tested.
+- Hardening verified after applying: logs are kept 30 days; failed async invocations (after 2 retries or 1 hour) go to the encrypted SQS queue `kuberag-ingestion-failures`; the role may send only to that queue.
 
 ## Roadmap
 
@@ -109,4 +111,4 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query. *(done)*
 4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted *(done)*
 5. **Retrieval Inspector UI:** static replay site *(done)*
-6. **Publish and harden:** CI and Pages workflows *(written)*; `scripts/harden_aws.sh` adds 30-day log retention and a failure queue for ingestion *(dry-run only until approved)*
+6. **Publish and harden:** CI and Pages workflows; `scripts/harden_aws.sh` added 30-day log retention, an encrypted failure queue and a send-only IAM policy for ingestion *(done)*
