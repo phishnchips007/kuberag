@@ -1,0 +1,76 @@
+# KubeRAG
+
+Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
+The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
+
+> **Status: Phase 1 (recovered MVP).** The October 2026 AWS pipeline below is live and works. Retrieval evaluation, hybrid search, reranking and the UI are planned, not built. No metric in this repo is claimed until a script produces it.
+
+## How it works today
+
+```
+ runbook .md ──upload──▶ S3  kuberag-runbooks-01/runbooks/
+                            │  "object created" event (prefix runbooks/, suffix .md)
+                            ▼
+                ┌─ Lambda kuberag-ingestion (Python 3.13, 512 MB, 30 s) ─┐
+  ingest:       │ read file → chunk → embed (OpenAI, 1536 numbers each) │
+                │ → replace that file's rows in Postgres                │
+  question:     │ embed question → 4 nearest chunks by cosine distance  │
+  (aws lambda   │ → drop weak matches → gpt-4.1-mini answers from those │
+   invoke)      │   chunks only, citing [file#chunk]                    │
+                └───────────────────────────┬────────────────────────────┘
+                                            ▼
+                        Neon Postgres + pgvector  (table runbook_chunks)
+```
+
+| Piece | Detail |
+|---|---|
+| Embeddings | `text-embedding-3-small`, 1536 dimensions |
+| Chunking | whole paragraphs packed up to 3,500 characters, 350-character overlap between chunks. Today's 3 runbooks are each a single chunk. |
+| Search | pgvector `<=>` (cosine distance); similarity = 1 − distance, top 4, matches below 0.20 dropped |
+| Answering | OpenAI Responses API, `gpt-4.1-mini`, told to use only the given chunks and to say when it can't answer |
+| Secrets | OpenAI key and Neon URL in AWS Secrets Manager; the Lambda only knows the secret names |
+| Permissions | Lambda role may read `runbooks/*` in the one bucket and those two secrets, and write its own logs. Nothing else. |
+
+A similarity score says how close two pieces of text are in meaning. It is a ranking signal, not the probability an answer is right.
+
+## Code layout
+
+| Path | What it does |
+|---|---|
+| `kuberag/handler.py` | Lambda entry point: S3 event → ingest, JSON question → answer |
+| `kuberag/ingest.py` | S3 object → chunks → embeddings → Postgres |
+| `kuberag/chunking.py` | paragraph-packing chunker with overlap |
+| `kuberag/embeddings.py` | OpenAI embedding call and pgvector formatting |
+| `kuberag/store.py` | all SQL; works with both table layouts (see below) |
+| `kuberag/retrieval.py` | question → nearest chunks |
+| `kuberag/generation.py` | grounded answer from retrieved chunks |
+| `kuberag/credentials.py` | env var locally, Secrets Manager in AWS |
+| `lambda_function.py` | keeps the deployed handler name `lambda_function.lambda_handler` working |
+| `sql/schema.sql` | the intended ("enhanced") table: adds S3 ETag, chunk index, metadata, HNSW index. **Not applied yet.** |
+| `data/runbooks/` | the 3 runbooks, identical to the S3 copies |
+
+The live Neon table still uses the first, simpler layout (`filename, content, embedding`). Until it is migrated, a re-uploaded file is always re-embedded; it never creates duplicates.
+
+## Run the tests
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+Tests use fakes for S3, Postgres and OpenAI, so they are free and need no credentials.
+
+## What has been verified (December 2026 audit)
+
+- Verified: the S3 bucket, trigger, Lambda, IAM role and both secrets exist as described above. The deployed code matches the October build exactly. Neon holds 3 rows of 1536-dimension vectors. No credentials were found in code, the deployment package or the CloudWatch logs.
+- Not re-verified: a live question → answer run. It costs an OpenAI call and is waiting for approval.
+
+## Roadmap
+
+1. **Recover:** this repo, modules, tests. *(done)*
+2. **Corpus and question set:** about 30–40 runbooks; labelled questions, including out-of-scope and ambiguous ones
+3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query.
+4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted
+5. **Retrieval Inspector UI:** static replay site
+6. **Publish:** CI, log retention, dead-letter queue

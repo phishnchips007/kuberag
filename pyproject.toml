@@ -1,0 +1,32 @@
+[project]
+name = "kuberag"
+version = "0.1.0"
+description = "Retrieval-augmented Kubernetes troubleshooting over runbooks, with measured retrieval quality"
+requires-python = ">=3.13,<3.14"
+# Only what the Lambda needs at runtime. boto3 ships inside the AWS Lambda Python runtime.
+dependencies = [
+    "openai>=2.0,<3",
+    "psycopg[binary]>=3.2,<4",
+]
+
+[dependency-groups]
+dev = [
+    "boto3>=1.35,<2",
+    "pytest>=8",
+    "ruff>=0.14",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

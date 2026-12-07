@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Lambda build output
+build/
+deployment.zip
+
+# Credentials and local environment variables
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store
