@@ -156,7 +156,7 @@ function renderCosineChart() {
   const lo = Math.min(...ans), hi = Math.max(...un);
   if (lo < hi) {
     svg.append(s("rect", { class: "overlap", x: x(lo), y: top, width: x(hi) - x(lo), height: rowH * 2 }));
-    svg.append(s("text", { class: "label", x: (x(lo) + x(hi)) / 2, y: top - 2 + rowH * 2 + 28, "text-anchor": "middle" }, `overlap ${lo.toFixed(2)}–${hi.toFixed(2)}`));
+    svg.append(s("text", { class: "label", x: (x(lo) + x(hi)) / 2, y: top + rowH * 2 + 34, "text-anchor": "middle" }, `overlap ${lo.toFixed(2)}–${hi.toFixed(2)}`));
   }
   for (let t = 0; t <= 10; t += 2) {
     const v = t / 10;
@@ -431,7 +431,13 @@ function route() {
     document.querySelector('.tabs a[data-view="question"]').href = `#${q.id}`;
     renderList(q.id);
     renderDetail(q);
-    document.querySelector('.question-list [aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+    // Scroll only the list (scrollIntoView would also scroll the page past the header).
+    const list = $("question-list"), item = list.querySelector('[aria-current="true"]');
+    if (item) {
+      const top = item.offsetTop - list.offsetTop;
+      if (top < list.scrollTop || top > list.scrollTop + list.clientHeight - item.offsetHeight)
+        list.scrollTop = top - list.clientHeight / 3;
+    }
     document.title = `${q.id} · KubeRAG Retrieval Inspector`;
   } else document.title = "KubeRAG · Retrieval Inspector";
   hideTip();

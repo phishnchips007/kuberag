@@ -1,9 +1,21 @@
 # KubeRAG
 
-Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
-The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
+[![ci](https://github.com/phishnchips007/kuberag/actions/workflows/ci.yml/badge.svg)](https://github.com/phishnchips007/kuberag/actions/workflows/ci.yml)
 
-> **Status: Phase 5 (Retrieval Inspector) done.** 33 research-backed runbooks, 105 labelled questions, a measured comparison of keyword, vector, hybrid and reranked retrieval, a grounded answer pipeline with an evidence gate, checked citations and checked commands, and a static Retrieval Inspector that replays every recorded run. Publishing is next. The October 2026 AWS pipeline below is still live and unchanged.
+**Measured RAG for Kubernetes troubleshooting.** Answers come from a library of 33 research-backed runbooks. Each answer cites its sources, refuses when the evidence is weak, and is scored against 105 labelled questions. The point of the project is to **measure** retrieval and grounding, not just to demo a chatbot.
+
+**[Open the Retrieval Inspector →](https://phishnchips007.github.io/kuberag/)** It replays every recorded question, with every score, source and check. Nothing on it calls a model.
+
+![The Retrieval Inspector showing one question: the answer with cited sources, the evidence-gate score, and checks that flag a command the runbooks never mention](docs/images/inspector-question.png)
+
+**Highlights (held-out test split):**
+- Hybrid search plus LLM reranking raised MRR@10 from **0.907** (vector only) to **0.991**. Each step's gain holds up in a paired bootstrap.
+- Cosine similarity **can't** tell answerable questions from unanswerable ones, but the reranker's score can. Answers are gated on it, and **all 8** out-of-scope and adversarial test questions were refused before the answer model ran.
+- Citations and `kubectl` commands are checked in code. An LLM judge found **99%** of claims supported, and the checks caught the one answer that invented a broader command than the runbook advises.
+
+![Two charts: top cosine similarity overlaps between answerable and unanswerable questions, while top rerank scores separate them around the threshold of 7](docs/images/inspector-similarity.png)
+
+> **Status: phases 1–5 done; phase 6 (publish and harden) in progress.** The October 2026 AWS ingestion pipeline below is live and unchanged.
 
 ## Retrieval results (test split, 57 answerable questions)
 
@@ -97,4 +109,4 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query. *(done)*
 4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted *(done)*
 5. **Retrieval Inspector UI:** static replay site *(done)*
-6. **Publish:** CI, log retention, dead-letter queue
+6. **Publish and harden:** CI and Pages workflows *(written)*; `scripts/harden_aws.sh` adds 30-day log retention and a failure queue for ingestion *(dry-run only until approved)*

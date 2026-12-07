@@ -8,6 +8,8 @@ RAG over Kubernetes runbooks, focused on measured retrieval quality. Sister proj
 - Lint/format: `uv run ruff check . && uv run ruff format --check .`
 - Build the Lambda zip (local only): `scripts/build_lambda.sh`
 - Deploy: `scripts/deploy.sh` (changes AWS IAM and Lambda; owner approval required)
+- Harden AWS: `scripts/harden_aws.sh` (dry run; `--apply` changes AWS and needs owner approval)
+- Inspector: `uv run --env-file .env python -m evals.export_inspector`, then `python3 -m http.server 8765 --directory site`
 
 ## Rules
 - Never commit `.env` or secrets; never print secret values.
