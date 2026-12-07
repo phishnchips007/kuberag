@@ -16,3 +16,6 @@ deployment.zip
 
 # macOS
 .DS_Store
+
+# Retrieval lab caches (paid API results; regenerable)
+evals/.cache/
