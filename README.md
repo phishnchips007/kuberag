@@ -3,7 +3,7 @@
 Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
 The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
 
-> **Status: Phase 3 (retrieval lab) done.** 33 research-backed runbooks, 105 labelled questions, and a measured comparison of keyword, vector, hybrid and reranked retrieval. Grounded generation and the UI are next. The October 2026 AWS pipeline below is still live and unchanged.
+> **Status: Phase 4 (grounded answers) done.** 33 research-backed runbooks, 105 labelled questions, a measured comparison of keyword, vector, hybrid and reranked retrieval, and a grounded answer pipeline with an evidence gate, checked citations and checked commands. The UI is next. The October 2026 AWS pipeline below is still live and unchanged.
 
 ## Retrieval results (test split, 57 answerable questions)
 
@@ -15,6 +15,8 @@ The goal of the project is to **measure** retrieval quality, not just to demo a 
 | Hybrid + LLM rerank | 0.939 | 0.991 | 2,971 ms | $1.67 |
 
 Hybrid beats vector, and rerank beats hybrid; both gaps hold up in a paired bootstrap. Cosine similarity could **not** tell answerable from unanswerable questions; the reranker's score could. Read [docs/retrieval-findings.md](docs/retrieval-findings.md) for the analysis and caveats, and [evals/results/summary.md](evals/results/summary.md) for the generated tables. Every number comes from `evals/run.py`.
+
+Grounded answers (test split): every out-of-scope and adversarial question was refused at the evidence gate, before the answer model ran; every answer cited a relevant runbook; a judge model found 99% of claims supported. The weak spot is commands: 79% appear verbatim in the sources, and one answer invented a broader command than the runbook advises. See [docs/answer-findings.md](docs/answer-findings.md) and [evals/results/answers-summary.md](evals/results/answers-summary.md).
 
 ## How it works today
 
@@ -54,7 +56,8 @@ A similarity score says how close two pieces of text are in meaning. It is a ran
 | `kuberag/embeddings.py` | OpenAI embedding call and pgvector formatting |
 | `kuberag/store.py` | all SQL; works with both table layouts (see below) |
 | `kuberag/retrieval.py` | question → nearest chunks |
-| `kuberag/generation.py` | grounded answer from retrieved chunks |
+| `kuberag/generation.py` | answer prompt used by the deployed Lambda (legacy) |
+| `kuberag/answer.py` | grounded answers: evidence gate, cited sources, citation and command checks, trace |
 | `kuberag/credentials.py` | env var locally, Secrets Manager in AWS |
 | `lambda_function.py` | keeps the deployed handler name `lambda_function.lambda_handler` working |
 | `sql/schema.sql` | the intended ("enhanced") table: adds S3 ETag, chunk index, metadata, HNSW index. **Not applied yet.** |
