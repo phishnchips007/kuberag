@@ -3,7 +3,7 @@
 Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
 The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
 
-> **Status: Phase 1 (recovered MVP).** The October 2026 AWS pipeline below is live and works. Retrieval evaluation, hybrid search, reranking and the UI are planned, not built. No metric in this repo is claimed until a script produces it.
+> **Status: Phase 2 (corpus and question set).** The October 2026 AWS pipeline below is live and works. The repo now holds 33 research-backed runbooks and 105 labelled evaluation questions. Retrieval evaluation, hybrid search, reranking and the UI are planned, not built. No metric in this repo is claimed until a script produces it.
 
 ## How it works today
 
@@ -25,7 +25,7 @@ The goal of the project is to **measure** retrieval quality, not just to demo a 
 | Piece | Detail |
 |---|---|
 | Embeddings | `text-embedding-3-small`, 1536 dimensions |
-| Chunking | whole paragraphs packed up to 3,500 characters, 350-character overlap between chunks. Today's 3 runbooks are each a single chunk. |
+| Chunking | whole paragraphs packed up to 3,500 characters, 350-character overlap between chunks. The new runbooks split into 2–3 chunks each. |
 | Search | pgvector `<=>` (cosine distance); similarity = 1 − distance, top 4, matches below 0.20 dropped |
 | Answering | OpenAI Responses API, `gpt-4.1-mini`, told to use only the given chunks and to say when it can't answer |
 | Secrets | OpenAI key and Neon URL in AWS Secrets Manager; the Lambda only knows the secret names |
@@ -47,9 +47,10 @@ A similarity score says how close two pieces of text are in meaning. It is a ran
 | `kuberag/credentials.py` | env var locally, Secrets Manager in AWS |
 | `lambda_function.py` | keeps the deployed handler name `lambda_function.lambda_handler` working |
 | `sql/schema.sql` | the intended ("enhanced") table: adds S3 ETag, chunk index, metadata, HNSW index. **Not applied yet.** |
-| `data/runbooks/` | the 3 runbooks, identical to the S3 copies |
+| `data/runbooks/` | 33 runbooks written from the official Kubernetes docs (see [docs/corpus.md](docs/corpus.md)) |
+| `evals/questions.jsonl` | 105 labelled questions with dev/test splits (see [evals/README.md](evals/README.md)) |
 
-The live Neon table still uses the first, simpler layout (`filename, content, embedding`). Until it is migrated, a re-uploaded file is always re-embedded; it never creates duplicates.
+The live S3 bucket and Neon table still hold only the original 3 short runbooks; the expanded corpus hasn't been uploaded (uploading triggers paid embedding and changes the live table). The live Neon table also still uses the first, simpler layout (`filename, content, embedding`). Until it is migrated, a re-uploaded file is always re-embedded; it never creates duplicates.
 
 ## Run the tests
 
@@ -69,7 +70,7 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 ## Roadmap
 
 1. **Recover:** this repo, modules, tests. *(done)*
-2. **Corpus and question set:** about 30–40 runbooks; labelled questions, including out-of-scope and ambiguous ones
+2. **Corpus and question set:** 33 runbooks, 105 labelled questions, including out-of-scope, ambiguous and adversarial ones. *(done)*
 3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query.
 4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted
 5. **Retrieval Inspector UI:** static replay site

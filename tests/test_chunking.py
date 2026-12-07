@@ -44,9 +44,9 @@ def test_invalid_settings_are_rejected():
         chunk_markdown("text", max_chars=100, overlap=100)
 
 
-def test_current_runbooks_are_each_one_chunk():
-    """Documents today's reality: the defaults never split the 3 runbooks."""
-    files = sorted(RUNBOOKS.glob("*.md"))
-    assert len(files) == 3
-    for path in files:
-        assert len(chunk_markdown(path.read_text())) == 1
+def test_corpus_runbooks_split_within_the_limit():
+    """With the default 3500/350 settings every runbook splits into a few bounded chunks."""
+    for path in sorted(RUNBOOKS.glob("*.md")):
+        chunks = chunk_markdown(path.read_text())
+        assert len(chunks) >= 2, path.stem
+        assert all(len(c) <= 3500 for c in chunks), path.stem
