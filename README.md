@@ -3,7 +3,18 @@
 Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
 The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
 
-> **Status: Phase 2 (corpus and question set).** The October 2026 AWS pipeline below is live and works. The repo now holds 33 research-backed runbooks and 105 labelled evaluation questions. Retrieval evaluation, hybrid search, reranking and the UI are planned, not built. No metric in this repo is claimed until a script produces it.
+> **Status: Phase 3 (retrieval lab) done.** 33 research-backed runbooks, 105 labelled questions, and a measured comparison of keyword, vector, hybrid and reranked retrieval. Grounded generation and the UI are next. The October 2026 AWS pipeline below is still live and unchanged.
+
+## Retrieval results (test split, 57 answerable questions)
+
+| Method | Recall@1 | MRR@10 | p50 latency | Cost / 1k queries |
+|---|---|---|---|---|
+| Keyword (Postgres full-text) | 0.658 | 0.792 | 21 ms | $0.0000 |
+| Vector (pgvector cosine) | 0.807 | 0.907 | 226 ms | $0.0003 |
+| Hybrid (reciprocal rank fusion) | 0.877 | 0.944 | 248 ms | $0.0003 |
+| Hybrid + LLM rerank | 0.939 | 0.991 | 2,971 ms | $1.67 |
+
+Hybrid beats vector, and rerank beats hybrid; both gaps hold up in a paired bootstrap. Cosine similarity could **not** tell answerable from unanswerable questions; the reranker's score could. Read [docs/retrieval-findings.md](docs/retrieval-findings.md) for the analysis and caveats, and [evals/results/summary.md](evals/results/summary.md) for the generated tables. Every number comes from `evals/run.py`.
 
 ## How it works today
 
@@ -71,7 +82,7 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 
 1. **Recover:** this repo, modules, tests. *(done)*
 2. **Corpus and question set:** 33 runbooks, 105 labelled questions, including out-of-scope, ambiguous and adversarial ones. *(done)*
-3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query.
+3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query. *(done)*
 4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted
 5. **Retrieval Inspector UI:** static replay site
 6. **Publish:** CI, log retention, dead-letter queue

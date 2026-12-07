@@ -22,6 +22,7 @@ from pathlib import Path
 from evals import db, openai_io
 from evals.metrics import (
     mean,
+    paired_bootstrap,
     percentile,
     precision_at_k,
     recall_at_k,
@@ -197,6 +198,43 @@ def aggregate(records: list[dict]) -> dict:
     return summary
 
 
+COMPARISONS = [
+    ("section/hybrid", "section/vector"),
+    ("section/hybrid", "section/keyword"),
+    ("section/vector", "section/keyword"),
+    ("section/hybrid", "paragraph/hybrid"),
+    ("section/rerank", "section/hybrid"),
+    ("section/rerank", "section/vector"),
+]
+
+
+def compare(records: list[dict], split: str = "test", metric: str = "mrr@10") -> list[dict]:
+    """Paired bootstrap of the per-question metric difference between two configs."""
+    rows = [r for r in records if r["split"] == split and r["type"] in IN_SCOPE]
+    out = []
+    for left, right in COMPARISONS:
+        if not rows or left not in rows[0]["runs"] or right not in rows[0]["runs"]:
+            continue
+        a = [r["runs"][left]["metrics"][metric] for r in rows]
+        b = [r["runs"][right]["metrics"][metric] for r in rows]
+        diff, lo, hi = paired_bootstrap(a, b)
+        out.append(
+            {
+                "left": left,
+                "right": right,
+                "metric": metric,
+                "split": split,
+                "n": len(rows),
+                "mean_diff": diff,
+                "ci95": [lo, hi],
+                "left_better_on": sum(x > y for x, y in zip(a, b, strict=True)),
+                "right_better_on": sum(y > x for x, y in zip(a, b, strict=True)),
+                "significant": lo > 0 or hi < 0,
+            }
+        )
+    return out
+
+
 def score_separation(records: list[dict]) -> dict:
     """Top-1 vector similarity for answerable vs unanswerable questions.
 
@@ -226,7 +264,9 @@ def score_separation(records: list[dict]) -> dict:
     return out
 
 
-def write_summary(path: Path, meta: dict, summary: dict, separation: dict) -> None:
+def write_summary(
+    path: Path, meta: dict, summary: dict, separation: dict, comparisons: list[dict]
+) -> None:
     lines = [
         "# Retrieval lab results",
         "",
@@ -238,7 +278,7 @@ def write_summary(path: Path, meta: dict, summary: dict, separation: dict) -> No
         "",
         "## Test split (the reported numbers)",
         "",
-        "| Chunking / method | n | Recall@1 | Recall@3 | Recall@5 | Precision@3 | MRR@10 | p50 ms | p95 ms | $ / query |",
+        "| Chunking / method | n | Recall@1 | Recall@3 | Recall@5 | Precision@3 | MRR@10 | p50 ms | p95 ms | $ per 1k queries |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for config, entry in summary.items():
@@ -246,7 +286,7 @@ def write_summary(path: Path, meta: dict, summary: dict, separation: dict) -> No
         lines.append(
             f"| {config} | {t['n']} | {t['recall@1']:.3f} | {t['recall@3']:.3f} | {t['recall@5']:.3f} | "
             f"{t['precision@3']:.3f} | {t['mrr@10']:.3f} | {entry['latency_ms']['p50']:.0f} | "
-            f"{entry['latency_ms']['p95']:.0f} | {entry['cost_usd_per_query']:.6f} |"
+            f"{entry['latency_ms']['p95']:.0f} | {entry['cost_usd_per_query'] * 1000:.4f} |"
         )
     lines += ["", "## By question type (test split, Recall@5 / MRR@10)", ""]
     types = ("keyword", "paraphrase", "direct", "confusable", "ambiguous")
@@ -279,6 +319,20 @@ def write_summary(path: Path, meta: dict, summary: dict, separation: dict) -> No
             f"| {config.split('/')[0]} | {a['min']:.3f} | {a['p10']:.3f} | {a['median']:.3f} | {u['median']:.3f} | {u['max']:.3f} |"
         )
     lines += [
+        "",
+        "## Is the difference real? (test split, MRR@10, paired bootstrap)",
+        "",
+        "Mean per-question difference with a 95% confidence interval from 10,000 resamples of the questions. "
+        "If the interval contains 0, the gap could be luck of which questions were asked.",
+        "",
+        "| Comparison | n | Mean difference | 95% CI | Questions better / worse | Verdict |",
+        "|---|---|---|---|---|---|",
+        *[
+            f"| {c['left']} vs {c['right']} | {c['n']} | {c['mean_diff']:+.3f} | "
+            f"[{c['ci95'][0]:+.3f}, {c['ci95'][1]:+.3f}] | {c['left_better_on']} / {c['right_better_on']} | "
+            f"{'real difference' if c['significant'] else 'not distinguishable'} |"
+            for c in comparisons
+        ],
         "",
         "## How to read this",
         "",
@@ -313,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     results_file = RESULTS / f"run-{created}.json"
     summary = aggregate(records)
     separation = score_separation(records)
+    comparisons = compare(records)
     meta = {
         "created": created,
         "results_file": f"evals/results/{results_file.name}",
@@ -325,11 +380,17 @@ def main(argv: list[str] | None = None) -> int:
     }
     results_file.write_text(
         json.dumps(
-            {"meta": meta, "summary": summary, "separation": separation, "records": records},
+            {
+                "meta": meta,
+                "summary": summary,
+                "separation": separation,
+                "comparisons": comparisons,
+                "records": records,
+            },
             indent=1,
         )
     )
-    write_summary(RESULTS / "summary.md", meta, summary, separation)
+    write_summary(RESULTS / "summary.md", meta, summary, separation, comparisons)
     print(f"wrote {results_file} and {RESULTS / 'summary.md'}")
     return 0
 

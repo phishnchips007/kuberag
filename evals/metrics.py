@@ -52,3 +52,22 @@ def percentile(values: Iterable[float], pct: float) -> float:
         return float("nan")
     index = max(0, min(len(ordered) - 1, math.ceil(pct / 100 * len(ordered)) - 1))
     return ordered[index]
+
+
+def paired_bootstrap(a: list[float], b: list[float], resamples: int = 10_000, seed: int = 0):
+    """Mean of (a - b) per question, with a 95% bootstrap confidence interval.
+
+    Both methods are scored on the same questions, so we resample *questions*
+    (with replacement) and recompute the mean difference each time. If the
+    middle 95% of those differences excludes 0, the gap is unlikely to be luck
+    from which questions happened to be in the set.
+    """
+    import random
+
+    if len(a) != len(b) or not a:
+        raise ValueError("need two equal-length, non-empty score lists")
+    diffs = [x - y for x, y in zip(a, b, strict=True)]
+    rng = random.Random(seed)
+    n = len(diffs)
+    means = sorted(sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(resamples))
+    return sum(diffs) / n, means[int(0.025 * resamples)], means[int(0.975 * resamples) - 1]

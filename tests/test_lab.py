@@ -194,3 +194,14 @@ def test_aggregate_only_averages_answerable_questions():
     assert test["n"] == 2
     assert test["mrr@10"] == 0.75
     assert test["by_type"]["keyword"]["mrr@10"] == 1.0
+
+
+def test_paired_bootstrap_detects_clear_and_unclear_gaps():
+    better = [1.0] * 40 + [0.5] * 10
+    worse = [0.5] * 40 + [0.5] * 10
+    diff, lo, hi = metrics.paired_bootstrap(better, worse)
+    assert diff == pytest.approx(0.4) and lo > 0
+    noisy_a = [1.0, 0.0] * 25
+    noisy_b = [0.0, 1.0] * 25
+    _, lo, hi = metrics.paired_bootstrap(noisy_a, noisy_b)
+    assert lo < 0 < hi
