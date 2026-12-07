@@ -41,4 +41,3 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
 
-S3, Postgres and OpenAI are faked, so the tests are free and need no credentials. CI runs them on every push.
