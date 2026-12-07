@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KubeRAG · Retrieval Inspector</title>
+  <meta name="description" content="Replays of how KubeRAG retrieved evidence and answered Kubernetes troubleshooting questions: every score, every source, every check.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <p class="brand"><span class="brand-mark" aria-hidden="true">§</span> KubeRAG</p>
+      <h1>Retrieval Inspector</h1>
+      <p class="lede">How each answer was found: every candidate passage, every score, and every check. These are recorded runs, replayed; nothing on this page calls a model.</p>
+      <nav class="tabs" aria-label="Views">
+        <a href="#overview" data-view="overview">Overview</a>
+        <a href="#q001" data-view="question">Questions</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <p class="loading" id="loading">Loading recorded runs…</p>
+
+    <section id="overview" class="view" hidden aria-labelledby="overview-title">
+      <h2 id="overview-title">What the evaluation measured</h2>
+      <p class="note" id="provenance"></p>
+
+      <h3>Retrieval, test split</h3>
+      <div class="table-wrap"><table id="retrieval-table" class="ledger"></table></div>
+      <ul id="comparisons" class="plain"></ul>
+
+      <h3>Grounded answers, test split</h3>
+      <dl id="answer-stats" class="stats"></dl>
+
+      <h3 id="separation-title">Similarity is not confidence</h3>
+      <p>Each dot is one question. A threshold on cosine similarity can't separate questions the runbooks answer from questions they don't: the two groups overlap. The reranker's score does separate them on this set, so it, not similarity, decides when to refuse.</p>
+      <div class="charts">
+        <figure class="chart" id="chart-cosine"></figure>
+        <figure class="chart" id="chart-rerank"></figure>
+      </div>
+      <details class="table-view">
+        <summary>Show these scores as a table</summary>
+        <div class="table-wrap"><table id="separation-table" class="ledger"></table></div>
+      </details>
+    </section>
+
+    <section id="question-view" class="view layout" hidden>
+      <aside class="picker" aria-label="Questions">
+        <div class="filters">
+          <label>Search <input type="search" id="search" placeholder="e.g. OOMKilled"></label>
+          <label>Type
+            <select id="filter-type"><option value="">All types</option></select>
+          </label>
+          <label>Split
+            <select id="filter-split">
+              <option value="">Dev and test</option>
+              <option value="dev">Dev (used for tuning)</option>
+              <option value="test">Test (held out)</option>
+            </select>
+          </label>
+        </div>
+        <p class="count" id="count" aria-live="polite"></p>
+        <ol id="question-list" class="question-list"></ol>
+      </aside>
+      <article class="detail" id="detail" aria-live="polite"></article>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <p>Scores are ranking signals, not probabilities. Built from committed evaluation runs; see the repository's <code>docs/</code> for methods and caveats.</p>
+  </footer>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

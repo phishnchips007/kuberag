@@ -3,7 +3,7 @@
 Retrieval-augmented answers to Kubernetes troubleshooting questions, grounded in a small library of runbooks.
 The goal of the project is to **measure** retrieval quality, not just to demo a chatbot: plain vector search vs. hybrid search vs. reranking, scored on a fixed question set.
 
-> **Status: Phase 4 (grounded answers) done.** 33 research-backed runbooks, 105 labelled questions, a measured comparison of keyword, vector, hybrid and reranked retrieval, and a grounded answer pipeline with an evidence gate, checked citations and checked commands. The UI is next. The October 2026 AWS pipeline below is still live and unchanged.
+> **Status: Phase 5 (Retrieval Inspector) done.** 33 research-backed runbooks, 105 labelled questions, a measured comparison of keyword, vector, hybrid and reranked retrieval, a grounded answer pipeline with an evidence gate, checked citations and checked commands, and a static Retrieval Inspector that replays every recorded run. Publishing is next. The October 2026 AWS pipeline below is still live and unchanged.
 
 ## Retrieval results (test split, 57 answerable questions)
 
@@ -17,6 +17,15 @@ The goal of the project is to **measure** retrieval quality, not just to demo a 
 Hybrid beats vector, and rerank beats hybrid; both gaps hold up in a paired bootstrap. Cosine similarity could **not** tell answerable from unanswerable questions; the reranker's score could. Read [docs/retrieval-findings.md](docs/retrieval-findings.md) for the analysis and caveats, and [evals/results/summary.md](evals/results/summary.md) for the generated tables. Every number comes from `evals/run.py`.
 
 Grounded answers (test split): every out-of-scope and adversarial question was refused at the evidence gate, before the answer model ran; every answer cited a relevant runbook; a judge model found 99% of claims supported. The weak spot is commands: 79% appear verbatim in the sources, and one answer invented a broader command than the runbook advises. See [docs/answer-findings.md](docs/answer-findings.md) and [evals/results/answers-summary.md](evals/results/answers-summary.md).
+
+## Retrieval Inspector
+
+A static page in [`site/`](site/) that replays the recorded runs: for any of the 105 questions it shows the answer or refusal, the evidence-gate score against the threshold, every check, the passages given to the model, the four retrievers side by side, and a ledger of all 20 candidates with every score. The overview charts why cosine similarity can't decide refusals and the rerank score can. Nothing on the page calls a model or a database. See [docs/inspector.md](docs/inspector.md).
+
+```bash
+python3 -m http.server 8765 --directory site
+```
+Then open http://localhost:8765.
 
 ## How it works today
 
@@ -86,6 +95,6 @@ Tests use fakes for S3, Postgres and OpenAI, so they are free and need no creden
 1. **Recover:** this repo, modules, tests. *(done)*
 2. **Corpus and question set:** 33 runbooks, 105 labelled questions, including out-of-scope, ambiguous and adversarial ones. *(done)*
 3. **Retrieval lab:** vector vs. hybrid (Postgres full-text + vector, reciprocal rank fusion) vs. reranking. Recall@K, Precision@K, MRR, latency and cost per query. *(done)*
-4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted
-5. **Retrieval Inspector UI:** static replay site
+4. **Grounded generation:** checked citations, abstention, retrieved text treated as untrusted *(done)*
+5. **Retrieval Inspector UI:** static replay site *(done)*
 6. **Publish:** CI, log retention, dead-letter queue
